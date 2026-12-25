@@ -1,0 +1,232 @@
+name: build-snowing
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write sources
+        run: |
+          mkdir -p src/snow res/xml
+
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="vinex.snow" android:versionCode="1" android:versionName="1.0">
+            <uses-feature android:name="android.software.live_wallpaper"/>
+            <application android:label="Snow" android:theme="@android:style/Theme.DeviceDefault">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".SnowService" android:exported="true"
+                  android:permission="android.permission.BIND_WALLPAPER">
+                <intent-filter>
+                  <action android:name="android.service.wallpaper.WallpaperService"/>
+                </intent-filter>
+                <meta-data android:name="android.service.wallpaper" android:resource="@xml/wallpaper"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
+
+          cat > res/xml/wallpaper.xml <<'EOF'
+          <wallpaper xmlns:android="http://schemas.android.com/apk/res/android"/>
+          EOF
+
+          cat > src/snow/MainActivity.java <<'EOF'
+          package vinex.snow;
+
+          import android.app.Activity;
+          import android.app.WallpaperManager;
+          import android.content.ComponentName;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.Toast;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+
+          public class MainActivity extends Activity {
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setGravity(Gravity.CENTER);
+                  box.setPadding(60, 60, 60, 60);
+
+                  Button pick = new Button(this);
+                  pick.setText("1. Выбрать фон");
+                  pick.setOnClickListener(v -> {
+                      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                      i.addCategory(Intent.CATEGORY_OPENABLE);
+                      i.setType("image/*");
+                      startActivityForResult(i, 1);
+                  });
+
+                  Button set = new Button(this);
+                  set.setText("2. Включить снег");
+                  set.setOnClickListener(v -> {
+                      Intent i = new Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER);
+                      i.putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                              new ComponentName(this, SnowService.class));
+                      startActivity(i);
+                  });
+
+                  box.addView(pick);
+                  box.addView(set);
+                  setContentView(box);
+              }
+
+              @Override
+              protected void onActivityResult(int req, int res, Intent data) {
+                  if (req != 1 || res != RESULT_OK || data == null) return;
+                  try (InputStream in = getContentResolver().openInputStream(data.getData());
+                       OutputStream out = new FileOutputStream(new File(getFilesDir(), "bg"))) {
+                      byte[] buf = new byte[65536];
+                      int n;
+                      while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                      Toast.makeText(this, "Фон сохранён", Toast.LENGTH_SHORT).show();
+                  } catch (Exception e) {
+                      Toast.makeText(this, "Не получилось открыть фото", Toast.LENGTH_SHORT).show();
+                  }
+              }
+          }
+          EOF
+
+          cat > src/snow/SnowService.java <<'EOF'
+          package vinex.snow;
+
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.Paint;
+          import android.graphics.Rect;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.service.wallpaper.WallpaperService;
+          import android.view.SurfaceHolder;
+          import java.io.File;
+          import java.util.Random;
+
+          public class SnowService extends WallpaperService {
+              static final int COUNT = 180;
+
+              @Override
+              public Engine onCreateEngine() {
+                  return new SnowEngine();
+              }
+
+              class SnowEngine extends Engine {
+                  final Handler handler = new Handler(Looper.getMainLooper());
+                  final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+                  final Random rnd = new Random();
+                  final float[] x = new float[COUNT], y = new float[COUNT], r = new float[COUNT];
+                  int w, h;
+                  boolean visible;
+                  float time;
+                  Bitmap bg;
+                  long bgStamp;
+                  final Runnable frame = this::draw;
+
+                  @Override
+                  public void onSurfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                      w = width;
+                      h = height;
+                      for (int i = 0; i < COUNT; i++) {
+                          x[i] = rnd.nextFloat() * w;
+                          y[i] = rnd.nextFloat() * h;
+                          r[i] = 2 + rnd.nextFloat() * 6;
+                      }
+                      draw();
+                  }
+
+                  @Override
+                  public void onVisibilityChanged(boolean v) {
+                      visible = v;
+                      handler.removeCallbacks(frame);
+                      if (v) {
+                          loadBackground();
+                          draw();
+                      }
+                  }
+
+                  @Override
+                  public void onSurfaceDestroyed(SurfaceHolder holder) {
+                      visible = false;
+                      handler.removeCallbacks(frame);
+                  }
+
+                  void loadBackground() {
+                      File f = new File(getFilesDir(), "bg");
+                      if (!f.exists() || f.lastModified() == bgStamp) return;
+                      bgStamp = f.lastModified();
+                      BitmapFactory.Options o = new BitmapFactory.Options();
+                      o.inJustDecodeBounds = true;
+                      BitmapFactory.decodeFile(f.getPath(), o);
+                      o.inSampleSize = Math.max(1, Math.max(o.outWidth, o.outHeight) / 2800);
+                      o.inJustDecodeBounds = false;
+                      bg = BitmapFactory.decodeFile(f.getPath(), o);
+                  }
+
+                  void draw() {
+                      handler.removeCallbacks(frame);
+                      SurfaceHolder holder = getSurfaceHolder();
+                      Canvas c = holder.lockHardwareCanvas();
+                      if (c != null) {
+                          c.drawColor(Color.rgb(12, 20, 40));
+                          if (bg != null) {
+                              float s = Math.max((float) w / bg.getWidth(), (float) h / bg.getHeight());
+                              int dw = (int) (bg.getWidth() * s), dh = (int) (bg.getHeight() * s);
+                              int left = (w - dw) / 2, top = (h - dh) / 2;
+                              c.drawBitmap(bg, null, new Rect(left, top, left + dw, top + dh), paint);
+                          }
+                          time += 0.03f;
+                          paint.setColor(Color.WHITE);
+                          for (int i = 0; i < COUNT; i++) {
+                              y[i] += r[i] * 0.6f;
+                              x[i] += (float) Math.sin(time + i) * 0.8f;
+                              if (y[i] > h + r[i]) {
+                                  y[i] = -r[i];
+                                  x[i] = rnd.nextFloat() * w;
+                              }
+                              paint.setAlpha(100 + (int) (r[i] * 19));
+                              c.drawCircle(x[i], y[i], r[i], paint);
+                          }
+                          paint.setAlpha(255);
+                          holder.unlockCanvasAndPost(c);
+                      }
+                      if (visible) handler.postDelayed(frame, 33);
+                  }
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          JAR=$(ls -d $ANDROID_HOME/platforms/android-* | sort -V | tail -1)/android.jar
+          mkdir -p out dex
+          $BT/aapt2 compile --dir res -o res.zip
+          $BT/aapt2 link -o base.apk -I $JAR --manifest AndroidManifest.xml --min-sdk-version 26 --target-sdk-version 34 res.zip
+          javac -encoding utf-8 -source 8 -target 8 -classpath $JAR -d out src/snow/*.java
+          $BT/d8 --min-api 26 --lib $JAR --output dex $(find out -name '*.class')
+          zip -j base.apk dex/classes.dex
+          $BT/zipalign -f 4 base.apk aligned.apk
+          keytool -genkeypair -keystore k.jks -storepass 123456 -keypass 123456 -alias k -keyalg RSA -validity 10000 -dname CN=snow
+          $BT/apksigner sign --ks k.jks --ks-pass pass:123456 --out snow.apk aligned.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snow-apk
+          path: snow.apk
