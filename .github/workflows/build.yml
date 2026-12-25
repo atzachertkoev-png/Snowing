@@ -993,6 +993,8 @@ jobs:
           import android.view.Gravity;
           import android.view.MotionEvent;
           import android.view.View;
+          import android.view.animation.DecelerateInterpolator;
+          import android.view.animation.OvershootInterpolator;
           import android.widget.LinearLayout;
           import android.widget.SeekBar;
           import android.widget.TextView;
@@ -1008,8 +1010,10 @@ jobs:
               float d, size = 0.175f;
               int page = -1;
               SharedPreferences prefs;
-              final ArrayList<String> marks = new ArrayList<>();
+              // page, circle, left, top, right, bottom
+              final ArrayList<float[]> marks = new ArrayList<>();
               final TextView[] tabs = new TextView[6];
+              float[] selected;
               Board board;
 
               @Override
@@ -1017,15 +1021,19 @@ jobs:
                   super.onCreate(state);
                   d = getResources().getDisplayMetrics().density;
                   prefs = getSharedPreferences("s", 0);
-                  for (String m : prefs.getString("marks", "").split(";")) {
-                      if (!m.isEmpty()) marks.add(m);
+                  for (String item : prefs.getString("marks", "").split(";")) {
+                      String[] p = item.split(",");
+                      if (p.length != 6) continue;
+                      float[] m = new float[6];
+                      for (int i = 0; i < 6; i++) m[i] = Float.parseFloat(p[i]);
+                      marks.add(m);
                   }
 
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
                   root.setBackgroundColor(0xFF120B2E);
-                  root.setPadding(dp(10), dp(10), dp(10), dp(10));
-                  root.addView(label("Тап по иконке = круг, провести пальцем = виджет или папка"));
+                  root.setPadding(dp(10), dp(8), dp(10), dp(10));
+                  root.addView(label("Тап = новый круг • тяни круг, чтобы двигать\nбелая точка меняет размер • по пустому месту тяни для виджета"));
 
                   LinearLayout row = new LinearLayout(this);
                   for (int i = 0; i < 6; i++) {
@@ -1038,25 +1046,18 @@ jobs:
                   board = new Board(this);
                   root.addView(board, new LinearLayout.LayoutParams(-1, 0, 1));
 
-                  root.addView(label("Размер круга"));
+                  root.addView(label("Размер"));
                   SeekBar bar = new SeekBar(this);
                   bar.setMax(100);
                   bar.setProgress(46);
                   bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                       @Override
                       public void onProgressChanged(SeekBar s, int value, boolean user) {
+                          if (!user) return;
                           size = 0.06f + value * 0.0025f;
-                          // resize the last circle of this page
-                          for (int i = marks.size() - 1; i >= 0; i--) {
-                              String[] m = marks.get(i).split(",");
-                              if (Integer.parseInt(m[0]) != page) continue;
-                              if (user && m[1].equals("1")) {
-                                  float cx = (Float.parseFloat(m[2]) + Float.parseFloat(m[4])) / 2;
-                                  float cy = (Float.parseFloat(m[3]) + Float.parseFloat(m[5])) / 2;
-                                  marks.set(i, circle(cx, cy));
-                                  save();
-                              }
-                              break;
+                          if (selected != null) {
+                              resize(selected, size);
+                              board.invalidate();
                           }
                       }
 
@@ -1066,6 +1067,7 @@ jobs:
 
                       @Override
                       public void onStopTrackingTouch(SeekBar s) {
+                          save();
                       }
                   });
                   root.addView(bar);
@@ -1077,25 +1079,33 @@ jobs:
                       i.setType("image/*");
                       startActivityForResult(i, 2);
                   }));
-                  add(buttons, chip("Отменить", v -> {
-                      for (int i = marks.size() - 1; i >= 0; i--) {
-                          if (marks.get(i).startsWith(page + ",")) {
-                              marks.remove(i);
-                              break;
-                          }
-                      }
+                  add(buttons, chip("Удалить", v -> {
+                      if (selected != null) marks.remove(selected);
+                      selected = null;
                       save();
                   }));
                   add(buttons, chip("Очистить", v -> {
                       for (int i = marks.size() - 1; i >= 0; i--) {
-                          if (marks.get(i).startsWith(page + ",")) marks.remove(i);
+                          if ((int) marks.get(i)[0] == page) marks.remove(i);
                       }
+                      selected = null;
                       save();
                   }));
                   add(buttons, chip("Готово", v -> finish()));
                   root.addView(buttons);
                   setContentView(root);
                   open(-1);
+
+                  root.setAlpha(0);
+                  root.setTranslationY(dp(40));
+                  root.animate().alpha(1).translationY(0).setDuration(450)
+                          .setInterpolator(new DecelerateInterpolator(2)).start();
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  save();
               }
 
               int dp(float v) {
@@ -1115,9 +1125,19 @@ jobs:
               TextView chip(String s, View.OnClickListener click) {
                   TextView t = label(s);
                   t.setTextColor(0xFFFFFFFF);
-                  t.setPadding(0, dp(10), 0, dp(10));
+                  t.setPadding(0, dp(11), 0, dp(11));
                   paint(t, false);
                   t.setOnClickListener(click);
+                  t.setOnTouchListener((view, e) -> {
+                      int a = e.getActionMasked();
+                      if (a == MotionEvent.ACTION_DOWN) {
+                          view.animate().scaleX(0.9f).scaleY(0.9f).setDuration(100).start();
+                      } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                          view.animate().scaleX(1).scaleY(1).setDuration(350)
+                                  .setInterpolator(new OvershootInterpolator(3)).start();
+                      }
+                      return false;
+                  });
                   return t;
               }
 
@@ -1140,20 +1160,37 @@ jobs:
 
               void open(int p) {
                   page = p;
+                  selected = null;
                   for (int i = 0; i < 6; i++) paint(tabs[i], i - 1 == p);
                   board.shot = Particles.load(shot());
                   board.invalidate();
+                  board.setAlpha(0);
+                  board.setScaleX(0.96f);
+                  board.setScaleY(0.96f);
+                  board.animate().alpha(1).scaleX(1).scaleY(1).setDuration(300)
+                          .setInterpolator(new DecelerateInterpolator(2)).start();
               }
 
               void save() {
-                  prefs.edit().putString("marks", String.join(";", marks)).apply();
+                  StringBuilder s = new StringBuilder();
+                  for (float[] m : marks) {
+                      s.append((int) m[0]).append(',').append((int) m[1]);
+                      for (int i = 2; i < 6; i++) s.append(',').append(m[i]);
+                      s.append(';');
+                  }
+                  prefs.edit().putString("marks", s.toString()).apply();
                   board.invalidate();
               }
 
-              String circle(float cx, float cy) {
-                  float w = board.area.width(), h = board.area.height();
-                  float ry = size * w / h / 2;
-                  return page + ",1," + (cx - size / 2) + "," + (cy - ry) + "," + (cx + size / 2) + "," + (cy + ry);
+              // new width in screen fractions, the center stays in place
+              void resize(float[] m, float width) {
+                  float cx = (m[2] + m[4]) / 2, cy = (m[3] + m[5]) / 2;
+                  float ratio = m[1] == 1 ? board.area.width() / board.area.height() : (m[5] - m[3]) / (m[4] - m[2]);
+                  float height = width * ratio;
+                  m[2] = cx - width / 2;
+                  m[4] = cx + width / 2;
+                  m[3] = cy - height / 2;
+                  m[5] = cy + height / 2;
               }
 
               @Override
@@ -1172,14 +1209,23 @@ jobs:
               }
 
               class Board extends View {
+                  static final int NONE = 0, MOVE = 1, SIZE = 2, DRAW = 3;
                   final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
                   final RectF area = new RectF(), box = new RectF();
                   Bitmap shot;
-                  float x0, y0, x1, y1;
-                  boolean drawing;
+                  int action = NONE;
+                  boolean moved;
+                  float x0, y0, x1, y1, guideX = -1, guideY = -1;
+                  float[] start;
+                  long born;
 
                   Board(Context c) {
                       super(c);
+                  }
+
+                  void place(float[] m) {
+                      box.set(area.left + m[2] * area.width(), area.top + m[3] * area.height(),
+                              area.left + m[4] * area.width(), area.top + m[5] * area.height());
                   }
 
                   @Override
@@ -1197,58 +1243,172 @@ jobs:
                       float left = (getWidth() - shot.getWidth() * s) / 2, top = (getHeight() - shot.getHeight() * s) / 2;
                       area.set(left, top, left + shot.getWidth() * s, top + shot.getHeight() * s);
                       c.drawBitmap(shot, null, area, paint);
-                      paint.setStyle(Paint.Style.STROKE);
-                      paint.setStrokeWidth(dp(2));
-                      for (String mark : marks) {
-                          String[] m = mark.split(",");
-                          int p = Integer.parseInt(m[0]);
-                          if (p != page && p != -1) continue;
-                          box.set(area.left + Float.parseFloat(m[2]) * area.width(),
-                                  area.top + Float.parseFloat(m[3]) * area.height(),
-                                  area.left + Float.parseFloat(m[4]) * area.width(),
-                                  area.top + Float.parseFloat(m[5]) * area.height());
-                          paint.setColor(p == -1 ? 0xFFFFD54A : 0xFF4AFFB0);
-                          if (m[1].equals("1")) c.drawOval(box, paint);
-                          else c.drawRoundRect(box, dp(10), dp(10), paint);
+
+                      for (float[] m : marks) {
+                          if ((int) m[0] != page && (int) m[0] != -1) continue;
+                          place(m);
+                          int color = m == selected ? 0xFFFFFF : (int) m[0] == -1 ? 0xFFD54A : 0x4AFFB0;
+                          // pop-in of the newest mark
+                          float pop = 0;
+                          if (m == selected) {
+                              float t = Math.min(1, (System.currentTimeMillis() - born) / 250f);
+                              pop = (float) Math.sin(t * Math.PI) * dp(6);
+                          }
+                          box.set(box.left - pop, box.top - pop, box.right + pop, box.bottom + pop);
+                          paint.setStyle(Paint.Style.FILL);
+                          paint.setColor((m == selected ? 0x55000000 : 0x2A000000) | color);
+                          shape(c, m[1] == 1);
+                          paint.setStyle(Paint.Style.STROKE);
+                          paint.setStrokeWidth(dp(m == selected ? 3 : 2));
+                          paint.setColor(0xFF000000 | color);
+                          shape(c, m[1] == 1);
                       }
-                      if (drawing) {
-                          box.set(Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1));
+                      if (selected != null && ((int) selected[0] == page || (int) selected[0] == -1)) {
+                          place(selected);
+                          paint.setStyle(Paint.Style.FILL);
                           paint.setColor(0xFFFFFFFF);
-                          c.drawRoundRect(box, dp(10), dp(10), paint);
+                          c.drawCircle(box.right, box.bottom, dp(9), paint);
                       }
+                      paint.setStrokeWidth(dp(1));
+                      paint.setColor(0xFFFF5FA2);
+                      if (guideX >= 0) c.drawLine(guideX, area.top, guideX, area.bottom, paint);
+                      if (guideY >= 0) c.drawLine(area.left, guideY, area.right, guideY, paint);
+                      if (action == DRAW && moved) {
+                          box.set(Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1));
+                          paint.setStyle(Paint.Style.STROKE);
+                          paint.setStrokeWidth(dp(2));
+                          paint.setColor(0xFFFFFFFF);
+                          shape(c, false);
+                      }
+                      if (System.currentTimeMillis() - born < 250) postInvalidateOnAnimation();
+                  }
+
+                  void shape(Canvas c, boolean circle) {
+                      if (circle) c.drawOval(box, paint);
+                      else c.drawRoundRect(box, dp(12), dp(12), paint);
+                  }
+
+                  // the smallest mark under the finger
+                  float[] find(float x, float y) {
+                      float[] best = null;
+                      float bestArea = 0;
+                      for (float[] m : marks) {
+                          if ((int) m[0] != page && (int) m[0] != -1) continue;
+                          place(m);
+                          float pad = dp(8);
+                          if (x < box.left - pad || x > box.right + pad || y < box.top - pad || y > box.bottom + pad) continue;
+                          float a = box.width() * box.height();
+                          if (best == null || a < bestArea) {
+                              best = m;
+                              bestArea = a;
+                          }
+                      }
+                      return best;
+                  }
+
+                  // sticks the dragged mark to the centers of other marks
+                  void snap(float[] m) {
+                      float cx = (m[2] + m[4]) / 2, cy = (m[3] + m[5]) / 2;
+                      float nearX = dp(6) / area.width(), nearY = dp(6) / area.height();
+                      float sx = 0, sy = 0;
+                      guideX = guideY = -1;
+                      for (float[] o : marks) {
+                          if (o == m || ((int) o[0] != page && (int) o[0] != -1)) continue;
+                          float ox = (o[2] + o[4]) / 2, oy = (o[3] + o[5]) / 2;
+                          if (Math.abs(ox - cx) < nearX) {
+                              sx = ox - cx;
+                              nearX = Math.abs(sx);
+                              guideX = area.left + ox * area.width();
+                          }
+                          if (Math.abs(oy - cy) < nearY) {
+                              sy = oy - cy;
+                              nearY = Math.abs(sy);
+                              guideY = area.top + oy * area.height();
+                          }
+                      }
+                      m[2] += sx;
+                      m[4] += sx;
+                      m[3] += sy;
+                      m[5] += sy;
                   }
 
                   @Override
                   public boolean onTouchEvent(MotionEvent e) {
                       if (area.width() == 0) return true;
-                      float x = Math.max(area.left, Math.min(area.right, e.getX()));
-                      float y = Math.max(area.top, Math.min(area.bottom, e.getY()));
+                      float x = e.getX(), y = e.getY();
                       int a = e.getActionMasked();
                       if (a == MotionEvent.ACTION_DOWN) {
                           x0 = x1 = x;
                           y0 = y1 = y;
-                          drawing = true;
+                          moved = false;
+                          action = DRAW;
+                          if (selected != null) {
+                              place(selected);
+                              if (Math.hypot(x - box.right, y - box.bottom) < dp(22)) action = SIZE;
+                          }
+                          if (action == DRAW) {
+                              float[] hit = find(x, y);
+                              if (hit != null) {
+                                  selected = hit;
+                                  born = System.currentTimeMillis();
+                                  action = MOVE;
+                              }
+                          }
+                          if (action != DRAW) start = selected.clone();
                       } else if (a == MotionEvent.ACTION_MOVE) {
                           x1 = x;
                           y1 = y;
-                      } else if (a == MotionEvent.ACTION_UP) {
-                          drawing = false;
-                          float l = (Math.min(x0, x) - area.left) / area.width();
-                          float t = (Math.min(y0, y) - area.top) / area.height();
-                          float r = (Math.max(x0, x) - area.left) / area.width();
-                          float b = (Math.max(y0, y) - area.top) / area.height();
-                          if (Math.abs(x - x0) < dp(10) && Math.abs(y - y0) < dp(10)) {
-                              marks.add(circle(l, t));
-                              save();
-                          } else if (Math.abs(x - x0) > dp(14) && Math.abs(y - y0) > dp(8)) {
-                              marks.add(page + ",0," + l + "," + t + "," + r + "," + b);
-                              save();
+                          if (Math.hypot(x - x0, y - y0) > dp(6)) moved = true;
+                          if (moved && action == MOVE) {
+                              float dx = (x - x0) / area.width(), dy = (y - y0) / area.height();
+                              selected[2] = start[2] + dx;
+                              selected[4] = start[4] + dx;
+                              selected[3] = start[3] + dy;
+                              selected[5] = start[5] + dy;
+                              snap(selected);
+                          } else if (action == SIZE) {
+                              float width = start[4] - start[2] + 2 * (x - x0) / area.width();
+                              if (selected[1] == 1) {
+                                  resize(selected, Math.max(0.05f, width));
+                                  size = selected[4] - selected[2];
+                              } else {
+                                  // the handle stretches a widget in both directions
+                                  selected[4] = Math.max(start[2] + 0.05f, start[4] + (x - x0) / area.width());
+                                  selected[5] = Math.max(start[3] + 0.025f, start[5] + (y - y0) / area.height());
+                              }
                           }
+                      } else if (a == MotionEvent.ACTION_UP) {
+                          if (action == DRAW) add(x, y);
+                          action = NONE;
+                          guideX = guideY = -1;
+                          save();
                       } else if (a == MotionEvent.ACTION_CANCEL) {
-                          drawing = false;
+                          action = NONE;
+                          guideX = guideY = -1;
                       }
                       invalidate();
                       return true;
+                  }
+
+                  void add(float x, float y) {
+                      if (!area.contains(x0, y0)) return;
+                      float l = (Math.min(x0, x) - area.left) / area.width();
+                      float t = (Math.min(y0, y) - area.top) / area.height();
+                      float r = (Math.max(x0, x) - area.left) / area.width();
+                      float b = (Math.max(y0, y) - area.top) / area.height();
+                      float[] m;
+                      if (!moved) {
+                          m = new float[] {page, 1, l, t, l, t};
+                          resize(m, size);
+                          snap(m);
+                      } else if (Math.abs(x - x0) > dp(14) && Math.abs(y - y0) > dp(8)) {
+                          m = new float[] {page, 0, l, t, r, b};
+                      } else {
+                          return;
+                      }
+                      marks.add(m);
+                      selected = m;
+                      born = System.currentTimeMillis();
                   }
               }
           }
