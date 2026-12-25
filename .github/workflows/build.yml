@@ -1,4 +1,4 @@
-name: build-snowing
+name: build-snow
 
 on:
   push:
@@ -16,7 +16,7 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="vinex.snow" android:versionCode="1" android:versionName="1.0">
             <uses-feature android:name="android.software.live_wallpaper"/>
-            <application android:label="Snow" android:theme="@android:style/Theme.DeviceDefault">
+            <application android:label="Snow" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
@@ -41,50 +41,239 @@ jobs:
           cat > src/snow/MainActivity.java <<'EOF'
           package vinex.snow;
 
+          import android.animation.ValueAnimator;
           import android.app.Activity;
           import android.app.WallpaperManager;
           import android.content.ComponentName;
+          import android.content.Context;
           import android.content.Intent;
+          import android.graphics.Canvas;
+          import android.graphics.LinearGradient;
+          import android.graphics.Matrix;
+          import android.graphics.Paint;
+          import android.graphics.RectF;
+          import android.graphics.Shader;
+          import android.graphics.drawable.GradientDrawable;
           import android.os.Bundle;
           import android.view.Gravity;
-          import android.widget.Button;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.animation.DecelerateInterpolator;
+          import android.view.animation.OvershootInterpolator;
+          import android.widget.FrameLayout;
           import android.widget.LinearLayout;
+          import android.widget.TextView;
           import android.widget.Toast;
           import java.io.File;
           import java.io.FileOutputStream;
           import java.io.InputStream;
           import java.io.OutputStream;
+          import java.util.Random;
 
           public class MainActivity extends Activity {
+              float d;
+              boolean sakura;
+              Sky sky;
+              View thumb;
+              TextView snowTab, sakuraTab;
+
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
+                  d = getResources().getDisplayMetrics().density;
+                  sakura = new File(getFilesDir(), "sakura").exists();
+                  getWindow().setStatusBarColor(0xFF0B0724);
+                  getWindow().setNavigationBarColor(0xFF2A1250);
+
+                  FrameLayout root = new FrameLayout(this);
+                  sky = new Sky(this);
+                  root.addView(sky, new FrameLayout.LayoutParams(-1, -1));
+
                   LinearLayout box = new LinearLayout(this);
                   box.setOrientation(LinearLayout.VERTICAL);
                   box.setGravity(Gravity.CENTER);
-                  box.setPadding(60, 60, 60, 60);
+                  box.setPadding(dp(24), dp(24), dp(24), dp(24));
+                  root.addView(box, new FrameLayout.LayoutParams(-1, -1));
 
-                  Button pick = new Button(this);
-                  pick.setText("1. Выбрать фон");
-                  pick.setOnClickListener(v -> {
-                      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                      i.addCategory(Intent.CATEGORY_OPENABLE);
-                      i.setType("image/*");
-                      startActivityForResult(i, 1);
-                  });
+                  TextView title = new Shine(this);
+                  style(title, "Snow", 64);
+                  add(box, title, -2, 0);
+                  TextView sub = new TextView(this);
+                  style(sub, "зима на твоём экране", 15);
+                  sub.setTextColor(0xFFCBBEF0);
+                  add(box, sub, -2, 0);
 
-                  Button set = new Button(this);
-                  set.setText("2. Включить снег");
-                  set.setOnClickListener(v -> {
+                  add(box, toggle(), 60, 36);
+
+                  add(box, button("Включить на экран", true, v -> {
                       Intent i = new Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER);
                       i.putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
                               new ComponentName(this, SnowService.class));
                       startActivity(i);
-                  });
+                  }), 60, 22);
+                  add(box, button("Выбрать фон", false, v -> {
+                      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                      i.addCategory(Intent.CATEGORY_OPENABLE);
+                      i.setType("image/*");
+                      startActivityForResult(i, 1);
+                  }), 56, 12);
+                  add(box, button("Стряхнуть всё", false, v -> {
+                      SnowService.clears++;
+                      sky.burst();
+                      toast("Стряхнули");
+                  }), 56, 12);
 
-                  box.addView(pick);
-                  box.addView(set);
-                  setContentView(box);
+                  TextView made = new Shine(this);
+                  style(made, "✦  made by vinex  ✦", 16);
+                  add(box, made, -2, 40);
+
+                  setContentView(root);
+                  if (state == null) intro(root, box);
+              }
+
+              int dp(float v) {
+                  return (int) (v * d);
+              }
+
+              void style(TextView t, String text, int size) {
+                  t.setText(text);
+                  t.setTextSize(size);
+                  t.setTextColor(0xFFFFFFFF);
+                  t.setGravity(Gravity.CENTER);
+              }
+
+              void add(LinearLayout box, View v, int height, int top) {
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, height < 0 ? -2 : dp(height));
+                  p.topMargin = dp(top);
+                  box.addView(v, p);
+              }
+
+              GradientDrawable pill(int from, int to) {
+                  GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                          new int[] {from, to});
+                  g.setCornerRadius(dp(32));
+                  return g;
+              }
+
+              void springy(View v) {
+                  v.setOnTouchListener((view, e) -> {
+                      int a = e.getActionMasked();
+                      if (a == MotionEvent.ACTION_DOWN) {
+                          view.animate().scaleX(0.94f).scaleY(0.94f).setStartDelay(0).setDuration(110).start();
+                      } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                          view.animate().scaleX(1).scaleY(1).setStartDelay(0).setDuration(350)
+                                  .setInterpolator(new OvershootInterpolator(3)).start();
+                      }
+                      return false;
+                  });
+              }
+
+              View button(String text, boolean main, View.OnClickListener click) {
+                  TextView b = new TextView(this);
+                  style(b, text, 17);
+                  GradientDrawable g = main ? pill(0xFF6D5DF6, 0xFFC45CE0) : pill(0x26FFFFFF, 0x18FFFFFF);
+                  g.setStroke(dp(1), 0x40FFFFFF);
+                  b.setBackground(g);
+                  if (main) b.setElevation(dp(10));
+                  b.setOnClickListener(click);
+                  springy(b);
+                  return b;
+              }
+
+              View toggle() {
+                  FrameLayout f = new FrameLayout(this);
+                  f.setBackground(pill(0x22FFFFFF, 0x22FFFFFF));
+                  f.setPadding(dp(4), dp(4), dp(4), dp(4));
+                  thumb = new View(this);
+                  f.addView(thumb, new FrameLayout.LayoutParams(0, -1));
+                  LinearLayout row = new LinearLayout(this);
+                  snowTab = new TextView(this);
+                  sakuraTab = new TextView(this);
+                  style(snowTab, "❄  Снег", 17);
+                  style(sakuraTab, "❀  Сакура", 17);
+                  row.addView(snowTab, new LinearLayout.LayoutParams(0, -1, 1));
+                  row.addView(sakuraTab, new LinearLayout.LayoutParams(0, -1, 1));
+                  f.addView(row, new FrameLayout.LayoutParams(-1, -1));
+                  snowTab.setOnClickListener(v -> mode(false));
+                  sakuraTab.setOnClickListener(v -> mode(true));
+                  f.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> thumb.post(() -> {
+                      FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) thumb.getLayoutParams();
+                      int half = (f.getWidth() - dp(8)) / 2;
+                      if (p.width != half) {
+                          p.width = half;
+                          thumb.setLayoutParams(p);
+                      }
+                      thumb.setTranslationX(sakura ? half : 0);
+                      paintThumb();
+                  }));
+                  return f;
+              }
+
+              void paintThumb() {
+                  thumb.setBackground(sakura ? pill(0xFFE0568F, 0xFFFF8FB8) : pill(0xFF2F80ED, 0xFF56B4F9));
+              }
+
+              void mode(boolean s) {
+                  if (s == sakura) return;
+                  File file = new File(getFilesDir(), "sakura");
+                  try {
+                      if (s) file.createNewFile();
+                      else file.delete();
+                  } catch (Exception e) {
+                      toast("Не получилось переключить");
+                      return;
+                  }
+                  sakura = s;
+                  thumb.animate().translationX(s ? thumb.getWidth() : 0).setDuration(450)
+                          .setInterpolator(new OvershootInterpolator(1.4f)).start();
+                  paintThumb();
+                  sky.burst();
+              }
+
+              void intro(FrameLayout root, LinearLayout box) {
+                  for (int i = 0; i < box.getChildCount(); i++) {
+                      View v = box.getChildAt(i);
+                      v.setAlpha(0);
+                      v.setTranslationY(dp(50));
+                      v.animate().alpha(1).translationY(0).setStartDelay(2300 + i * 90).setDuration(600)
+                              .setInterpolator(new DecelerateInterpolator(2)).start();
+                  }
+
+                  LinearLayout splash = new LinearLayout(this);
+                  splash.setOrientation(LinearLayout.VERTICAL);
+                  splash.setGravity(Gravity.CENTER);
+                  splash.setBackgroundColor(0xFF0B0724);
+                  splash.setClickable(true);
+
+                  TextView flake = new TextView(this);
+                  style(flake, sakura ? "❀" : "❄", 96);
+                  flake.setScaleX(0);
+                  flake.setScaleY(0);
+                  TextView by = new TextView(this);
+                  style(by, "made by", 14);
+                  by.setLetterSpacing(0.5f);
+                  by.setAlpha(0);
+                  TextView name = new Shine(this);
+                  style(name, "vinex", 48);
+                  name.setAlpha(0);
+                  name.setTranslationY(dp(30));
+                  add(splash, flake, -2, 0);
+                  add(splash, by, -2, 12);
+                  add(splash, name, -2, 0);
+                  splash.setElevation(dp(30));
+                  root.addView(splash, new FrameLayout.LayoutParams(-1, -1));
+
+                  flake.animate().scaleX(1).scaleY(1).rotation(360).setDuration(1100)
+                          .setInterpolator(new OvershootInterpolator(1.6f)).start();
+                  by.animate().alpha(0.7f).setStartDelay(500).setDuration(500).start();
+                  name.animate().alpha(1).translationY(0).setStartDelay(700).setDuration(700)
+                          .setInterpolator(new OvershootInterpolator()).start();
+                  splash.animate().alpha(0).scaleX(1.15f).scaleY(1.15f).setStartDelay(2000).setDuration(500)
+                          .withEndAction(() -> root.removeView(splash)).start();
+              }
+
+              void toast(String text) {
+                  Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
               }
 
               @Override
@@ -95,9 +284,97 @@ jobs:
                       byte[] buf = new byte[65536];
                       int n;
                       while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                      Toast.makeText(this, "Фон сохранён", Toast.LENGTH_SHORT).show();
+                      toast("Фон сохранён");
                   } catch (Exception e) {
-                      Toast.makeText(this, "Не получилось открыть фото", Toast.LENGTH_SHORT).show();
+                      toast("Не получилось открыть фото");
+                  }
+              }
+
+              // text with a moving shine
+              class Shine extends TextView {
+                  final Matrix matrix = new Matrix();
+                  LinearGradient gradient;
+
+                  Shine(Context c) {
+                      super(c);
+                  }
+
+                  @Override
+                  protected void onSizeChanged(int w, int h, int ow, int oh) {
+                      gradient = new LinearGradient(0, 0, Math.max(1, w), h,
+                              new int[] {0xFFB9A7FF, 0xFFFFFFFF, 0xFFFF9ECF, 0xFFB9A7FF},
+                              null, Shader.TileMode.REPEAT);
+                      getPaint().setShader(gradient);
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      if (gradient != null) {
+                          matrix.setTranslate((System.currentTimeMillis() % 3000) / 3000f * getWidth(), 0);
+                          gradient.setLocalMatrix(matrix);
+                      }
+                      super.onDraw(c);
+                      postInvalidateOnAnimation();
+                  }
+              }
+
+              // animated background
+              class Sky extends View {
+                  static final int N = 70;
+                  final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  final Random rnd = new Random();
+                  final float[] x = new float[N], y = new float[N], r = new float[N];
+                  final RectF oval = new RectF();
+                  float boost, time;
+                  LinearGradient night;
+
+                  Sky(Context c) {
+                      super(c);
+                  }
+
+                  void burst() {
+                      boost = 14;
+                  }
+
+                  @Override
+                  protected void onSizeChanged(int w, int h, int ow, int oh) {
+                      night = new LinearGradient(0, 0, 0, Math.max(1, h),
+                              new int[] {0xFF0B0724, 0xFF1F1150, 0xFF4A2070}, null, Shader.TileMode.CLAMP);
+                      for (int i = 0; i < N; i++) {
+                          x[i] = rnd.nextFloat() * w;
+                          y[i] = rnd.nextFloat() * h;
+                          r[i] = dp(1.5f + rnd.nextFloat() * 3);
+                      }
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      int w = getWidth(), h = getHeight();
+                      paint.setShader(night);
+                      c.drawRect(0, 0, w, h, paint);
+                      paint.setShader(null);
+                      time += 0.016f;
+                      for (int i = 0; i < N; i++) {
+                          y[i] += r[i] * (0.12f + boost * 0.05f);
+                          x[i] += (float) Math.sin(time + i) * 0.6f;
+                          if (y[i] > h + r[i] * 2) {
+                              y[i] = -r[i] * 2;
+                              x[i] = rnd.nextFloat() * w;
+                          }
+                          paint.setColor(sakura ? 0xFFFFAFCD : 0xFFFFFFFF);
+                          paint.setAlpha(60 + i * 2);
+                          if (sakura) {
+                              c.save();
+                              c.rotate(time * 50 + i * 47, x[i], y[i]);
+                              oval.set(x[i] - r[i], y[i] - r[i] * 1.8f, x[i] + r[i], y[i] + r[i] * 1.8f);
+                              c.drawOval(oval, paint);
+                              c.restore();
+                          } else {
+                              c.drawCircle(x[i], y[i], r[i], paint);
+                          }
+                      }
+                      boost *= 0.94f;
+                      postInvalidateOnAnimation();
                   }
               }
           }
@@ -116,21 +393,30 @@ jobs:
           import android.os.Handler;
           import android.os.Looper;
           import android.service.wallpaper.WallpaperService;
+          import android.view.MotionEvent;
           import android.view.SurfaceHolder;
           import java.io.File;
+          import java.util.Arrays;
           import java.util.Random;
 
           public class SnowService extends WallpaperService {
               static final int COUNT = 180;
+              static final int PETALS = 70;
+              static volatile int clears;
               // left, right, top, corner radius (screen 1080x2400)
               static final int[][] DOCK = {
                   {76,262,2138,93}, {323,509,2138,93}, {570,756,2138,93}, {817,1003,2138,93}, {435,645,1976,42}};
               static final int[][][] PAGES = {
                   {{85,992,212,86}, {77,508,498,90}, {571,1002,498,90},
+                 {97,213,532,58}, {234,350,532,58}, {371,488,532,58}, {591,708,532,58}, {728,845,532,58}, {865,981,532,58},
+                 {344,461,1408,58}, {481,597,1408,58}, {618,735,1408,58}, {104,234,1548,65}, {104,234,1700,65},
                    {165,255,912,20}, {310,455,905,20}, {500,553,942,26}, {590,740,900,40}, {770,920,905,12},
                    {77,262,1374,90}, {323,755,1374,90}, {817,1003,1374,93},
                    {323,509,1666,93}, {570,756,1666,93}, {817,1003,1666,93}},
                   {{76,262,206,93}, {323,509,206,93}, {571,1002,206,90}, {87,498,513,40}, {581,991,513,30},
+                 {591,707,240,58}, {728,845,240,58}, {866,982,240,58},
+                 {344,461,1408,58}, {481,597,1408,58}, {618,735,1408,58}, {344,461,1700,58}, {481,597,1700,58}, {618,735,1700,58},
+                 {104,234,1548,65}, {104,234,1700,65}, {845,975,1548,65}, {845,975,1700,65},
                    {77,262,1374,90}, {323,755,1374,90}, {817,1003,1374,90}, {323,755,1666,90}},
                   {{76,262,206,93}, {323,509,206,93}}};
 
@@ -151,164 +437,4 @@ jobs:
                   long bgStamp;
                   final Runnable frame = this::draw;
                   final float[] dock = new float[DOCK.length];
-                  final float[][] pages = new float[PAGES.length][];
-                  final Path path = new Path();
-                  float pos = -10;
-
-                  {
-                      for (int p = 0; p < PAGES.length; p++) pages[p] = new float[PAGES[p].length];
-                  }
-
-                  @Override
-                  public void onOffsetsChanged(float xo, float yo, float xs, float ys, int xp, int yp) {
-                      if (xs > 0 && xs <= 1) pos = xo / xs;
-                  }
-
-                  float top(int[] l, float px) {
-                      float c = l[3];
-                      float d = Math.max(0, Math.max(l[0] + c - px, px - (l[1] - c)));
-                      d = Math.min(d, c);
-                      return l[2] + c - (float) Math.sqrt(c * c - d * d);
-                  }
-
-                  boolean land(int[][] ledges, float[] amount, float dx, int i, float oldY) {
-                      float sx = w / 1080f, sy = h / 2400f;
-                      float px = (x[i] - dx) / sx;
-                      for (int k = 0; k < ledges.length; k++) {
-                          int[] l = ledges[k];
-                          float edge = l[3] * 0.2f;
-                          if (px < l[0] + edge || px > l[1] - edge) continue;
-                          float line = (top(l, px) - amount[k] * 20) * sy;
-                          if (oldY < line && y[i] >= line && rnd.nextInt(3) == 0) {
-                              amount[k] = Math.min(1, amount[k] + 0.03f);
-                              return true;
-                          }
-                      }
-                      return false;
-                  }
-
-                  void caps(Canvas c, int[][] ledges, float[] amount, float dx) {
-                      float sx = w / 1080f, sy = h / 2400f;
-                      paint.setColor(Color.rgb(240, 244, 255));
-                      for (int k = 0; k < ledges.length; k++) {
-                          int[] l = ledges[k];
-                          amount[k] = Math.min(1, amount[k] + 0.0006f);
-                          float a = l[0] + l[3] * 0.2f, b = l[1] - l[3] * 0.2f;
-                          path.reset();
-                          for (int j = 0; j <= 24; j++) {
-                              float px = a + (b - a) * j / 24;
-                              float X = px * sx + dx, Y = (top(l, px) + 4) * sy;
-                              if (j == 0) path.moveTo(X, Y);
-                              else path.lineTo(X, Y);
-                          }
-                          for (int j = 24; j >= 0; j--) {
-                              float t = j / 24f, px = a + (b - a) * t;
-                              float thick = amount[k] * 26 * (float) Math.sqrt(Math.max(0, Math.sin(Math.PI * t)))
-                                      * (1 + 0.2f * (float) Math.sin(t * 17 + k));
-                              path.lineTo(px * sx + dx, (top(l, px) + 4 - thick) * sy);
-                          }
-                          path.close();
-                          c.drawPath(path, paint);
-                      }
-                  }
-
-                  @Override
-                  public void onSurfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-                      w = width;
-                      h = height;
-                      for (int i = 0; i < COUNT; i++) {
-                          x[i] = rnd.nextFloat() * w;
-                          y[i] = rnd.nextFloat() * h;
-                          r[i] = 2 + rnd.nextFloat() * 6;
-                      }
-                      draw();
-                  }
-
-                  @Override
-                  public void onVisibilityChanged(boolean v) {
-                      visible = v;
-                      handler.removeCallbacks(frame);
-                      if (v) {
-                          loadBackground();
-                          draw();
-                      }
-                  }
-
-                  @Override
-                  public void onSurfaceDestroyed(SurfaceHolder holder) {
-                      visible = false;
-                      handler.removeCallbacks(frame);
-                  }
-
-                  void loadBackground() {
-                      File f = new File(getFilesDir(), "bg");
-                      if (!f.exists() || f.lastModified() == bgStamp) return;
-                      bgStamp = f.lastModified();
-                      BitmapFactory.Options o = new BitmapFactory.Options();
-                      o.inJustDecodeBounds = true;
-                      BitmapFactory.decodeFile(f.getPath(), o);
-                      o.inSampleSize = Math.max(1, Math.max(o.outWidth, o.outHeight) / 2800);
-                      o.inJustDecodeBounds = false;
-                      bg = BitmapFactory.decodeFile(f.getPath(), o);
-                  }
-
-                  void draw() {
-                      handler.removeCallbacks(frame);
-                      SurfaceHolder holder = getSurfaceHolder();
-                      Canvas c = holder.lockHardwareCanvas();
-                      if (c != null) {
-                          c.drawColor(Color.rgb(12, 20, 40));
-                          if (bg != null) {
-                              float s = Math.max((float) w / bg.getWidth(), (float) h / bg.getHeight());
-                              int dw = (int) (bg.getWidth() * s), dh = (int) (bg.getHeight() * s);
-                              int left = (w - dw) / 2, top = (h - dh) / 2;
-                              c.drawBitmap(bg, null, new Rect(left, top, left + dw, top + dh), paint);
-                          }
-                          time += 0.03f;
-                          paint.setColor(Color.WHITE);
-                          for (int i = 0; i < COUNT; i++) {
-                              float oldY = y[i];
-                          y[i] += r[i] * 0.6f;
-                              x[i] += (float) Math.sin(time + i) * 0.8f;
-                              boolean stuck = land(DOCK, dock, 0, i, oldY);
-                          for (int p = 0; p < PAGES.length && !stuck; p++) {
-                              if (Math.abs(p - pos) < 1) stuck = land(PAGES[p], pages[p], (p - pos) * w, i, oldY);
-                          }
-                          if (stuck || y[i] > h + r[i]) {
-                                  y[i] = -r[i];
-                                  x[i] = rnd.nextFloat() * w;
-                              }
-                              paint.setAlpha(100 + (int) (r[i] * 19));
-                              c.drawCircle(x[i], y[i], r[i], paint);
-                          }
-                          paint.setAlpha(255);
-                      caps(c, DOCK, dock, 0);
-                      for (int p = 0; p < PAGES.length; p++) {
-                          if (Math.abs(p - pos) < 1) caps(c, PAGES[p], pages[p], (p - pos) * w);
-                      }
-                          holder.unlockCanvasAndPost(c);
-                      }
-                      if (visible) handler.postDelayed(frame, 33);
-                  }
-              }
-          }
-          EOF
-
-      - name: Build APK
-        run: |
-          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
-          JAR=$(ls -d $ANDROID_HOME/platforms/android-* | sort -V | tail -1)/android.jar
-          mkdir -p out dex
-          $BT/aapt2 compile --dir res -o res.zip
-          $BT/aapt2 link -o base.apk -I $JAR --manifest AndroidManifest.xml --min-sdk-version 26 --target-sdk-version 34 res.zip
-          javac -encoding utf-8 -source 8 -target 8 -classpath $JAR -d out src/snow/*.java
-          $BT/d8 --min-api 26 --lib $JAR --output dex $(find out -name '*.class')
-          zip -j base.apk dex/classes.dex
-          $BT/zipalign -f 4 base.apk aligned.apk
-          keytool -genkeypair -keystore k.jks -storepass 123456 -keypass 123456 -alias k -keyalg RSA -validity 10000 -dname CN=snow
-          $BT/apksigner sign --ks k.jks --ks-pass pass:123456 --out snow.apk aligned.apk
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: snow-apk
-          path: snow.apk
+                  final float[][] page
