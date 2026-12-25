@@ -111,6 +111,7 @@ jobs:
           import android.graphics.Canvas;
           import android.graphics.Color;
           import android.graphics.Paint;
+          import android.graphics.Path;
           import android.graphics.Rect;
           import android.os.Handler;
           import android.os.Looper;
@@ -121,6 +122,17 @@ jobs:
 
           public class SnowService extends WallpaperService {
               static final int COUNT = 180;
+              // left, right, top, corner radius (screen 1080x2400)
+              static final int[][] DOCK = {
+                  {76,262,2138,93}, {323,509,2138,93}, {570,756,2138,93}, {817,1003,2138,93}, {435,645,1976,42}};
+              static final int[][][] PAGES = {
+                  {{85,992,212,86}, {77,508,498,90}, {571,1002,498,90},
+                   {165,255,912,20}, {310,455,905,20}, {500,553,942,26}, {590,740,900,40}, {770,920,905,12},
+                   {77,262,1374,90}, {323,755,1374,90}, {817,1003,1374,93},
+                   {323,509,1666,93}, {570,756,1666,93}, {817,1003,1666,93}},
+                  {{76,262,206,93}, {323,509,206,93}, {571,1002,206,90}, {87,498,513,40}, {581,991,513,30},
+                   {77,262,1374,90}, {323,755,1374,90}, {817,1003,1374,90}, {323,755,1666,90}},
+                  {{76,262,206,93}, {323,509,206,93}}};
 
               @Override
               public Engine onCreateEngine() {
@@ -138,6 +150,67 @@ jobs:
                   Bitmap bg;
                   long bgStamp;
                   final Runnable frame = this::draw;
+                  final float[] dock = new float[DOCK.length];
+                  final float[][] pages = new float[PAGES.length][];
+                  final Path path = new Path();
+                  float pos = -10;
+
+                  {
+                      for (int p = 0; p < PAGES.length; p++) pages[p] = new float[PAGES[p].length];
+                  }
+
+                  @Override
+                  public void onOffsetsChanged(float xo, float yo, float xs, float ys, int xp, int yp) {
+                      if (xs > 0 && xs <= 1) pos = xo / xs;
+                  }
+
+                  float top(int[] l, float px) {
+                      float c = l[3];
+                      float d = Math.max(0, Math.max(l[0] + c - px, px - (l[1] - c)));
+                      d = Math.min(d, c);
+                      return l[2] + c - (float) Math.sqrt(c * c - d * d);
+                  }
+
+                  boolean land(int[][] ledges, float[] amount, float dx, int i, float oldY) {
+                      float sx = w / 1080f, sy = h / 2400f;
+                      float px = (x[i] - dx) / sx;
+                      for (int k = 0; k < ledges.length; k++) {
+                          int[] l = ledges[k];
+                          float edge = l[3] * 0.2f;
+                          if (px < l[0] + edge || px > l[1] - edge) continue;
+                          float line = (top(l, px) - amount[k] * 20) * sy;
+                          if (oldY < line && y[i] >= line && rnd.nextInt(3) == 0) {
+                              amount[k] = Math.min(1, amount[k] + 0.03f);
+                              return true;
+                          }
+                      }
+                      return false;
+                  }
+
+                  void caps(Canvas c, int[][] ledges, float[] amount, float dx) {
+                      float sx = w / 1080f, sy = h / 2400f;
+                      paint.setColor(Color.rgb(240, 244, 255));
+                      for (int k = 0; k < ledges.length; k++) {
+                          int[] l = ledges[k];
+                          amount[k] = Math.min(1, amount[k] + 0.0006f);
+                          float a = l[0] + l[3] * 0.2f, b = l[1] - l[3] * 0.2f;
+                          path.reset();
+                          for (int j = 0; j <= 24; j++) {
+                              float px = a + (b - a) * j / 24;
+                              float X = px * sx + dx, Y = (top(l, px) + 4) * sy;
+                              if (j == 0) path.moveTo(X, Y);
+                              else path.lineTo(X, Y);
+                          }
+                          for (int j = 24; j >= 0; j--) {
+                              float t = j / 24f, px = a + (b - a) * t;
+                              float thick = amount[k] * 26 * (float) Math.sqrt(Math.max(0, Math.sin(Math.PI * t)))
+                                      * (1 + 0.2f * (float) Math.sin(t * 17 + k));
+                              path.lineTo(px * sx + dx, (top(l, px) + 4 - thick) * sy);
+                          }
+                          path.close();
+                          c.drawPath(path, paint);
+                      }
+                  }
 
                   @Override
                   public void onSurfaceChanged(SurfaceHolder holder, int format, int width, int height) {
@@ -194,9 +267,14 @@ jobs:
                           time += 0.03f;
                           paint.setColor(Color.WHITE);
                           for (int i = 0; i < COUNT; i++) {
-                              y[i] += r[i] * 0.6f;
+                              float oldY = y[i];
+                          y[i] += r[i] * 0.6f;
                               x[i] += (float) Math.sin(time + i) * 0.8f;
-                              if (y[i] > h + r[i]) {
+                              boolean stuck = land(DOCK, dock, 0, i, oldY);
+                          for (int p = 0; p < PAGES.length && !stuck; p++) {
+                              if (Math.abs(p - pos) < 1) stuck = land(PAGES[p], pages[p], (p - pos) * w, i, oldY);
+                          }
+                          if (stuck || y[i] > h + r[i]) {
                                   y[i] = -r[i];
                                   x[i] = rnd.nextFloat() * w;
                               }
@@ -204,6 +282,10 @@ jobs:
                               c.drawCircle(x[i], y[i], r[i], paint);
                           }
                           paint.setAlpha(255);
+                      caps(c, DOCK, dock, 0);
+                      for (int p = 0; p < PAGES.length; p++) {
+                          if (Math.abs(p - pos) < 1) caps(c, PAGES[p], pages[p], (p - pos) * w);
+                      }
                           holder.unlockCanvasAndPost(c);
                       }
                       if (visible) handler.postDelayed(frame, 33);
