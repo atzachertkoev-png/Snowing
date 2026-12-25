@@ -1,4 +1,4 @@
-name: build-snow
+name: build-snowing
 
 on:
   push:
