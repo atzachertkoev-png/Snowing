@@ -16,6 +16,12 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="vinex.snow" android:versionCode="1" android:versionName="1.0">
             <uses-feature android:name="android.software.live_wallpaper"/>
+            <queries>
+              <intent>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.HOME"/>
+              </intent>
+            </queries>
             <application android:label="Snow" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".Editor" android:screenOrientation="portrait"/>
               <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
@@ -30,6 +36,13 @@ jobs:
                   <action android:name="android.service.wallpaper.WallpaperService"/>
                 </intent-filter>
                 <meta-data android:name="android.service.wallpaper" android:resource="@xml/wallpaper"/>
+              </service>
+              <service android:name=".IconService" android:exported="true" android:label="Snow: поиск иконок"
+                  android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                <intent-filter>
+                  <action android:name="android.accessibilityservice.AccessibilityService"/>
+                </intent-filter>
+                <meta-data android:name="android.accessibilityservice" android:resource="@xml/access"/>
               </service>
             </application>
           </manifest>
@@ -78,16 +91,18 @@ jobs:
               final float[][] drops = new float[150][5];
               int nextDrop;
               float oldY;
+              boolean outline;
 
               static class Ledge {
                   int page, n;
-                  float left, step;
+                  float left, step, top, right, bottom, round;
                   float[] base, snow, max;
                   final ArrayList<float[]> petals = new ArrayList<>();
               }
 
               // marks: "page,circle,left,top,right,bottom;..." in screen fractions, page -1 = every page
               void marks(String text) {
+                  List<Ledge> before = new ArrayList<>(ledges);
                   ledges.clear();
                   for (String item : text.split(";")) {
                       String[] p = item.split(",");
@@ -110,7 +125,18 @@ jobs:
                           float d = Math.max(0, Math.max(l + corner - x, x - (r - corner)));
                           d = Math.min(d, corner);
                           g.base[i] = t + corner - (float) Math.sqrt(corner * corner - d * d);
-                          g.max[i] = 26 * h / 2400f * (float) Math.sqrt(Math.sin(Math.PI * (i + 0.5f) / g.n));
+                          g.max[i] = 32 * h / 2400f * (float) Math.sqrt(Math.sin(Math.PI * (i + 0.5f) / g.n));
+                      }
+                      g.top = t;
+                      g.right = r;
+                      g.bottom = b;
+                      g.round = corner;
+                      for (Ledge o : before) {
+                          if (o.n == g.n && o.page == g.page && Math.abs(o.left - g.left) < 8 && Math.abs(o.top - g.top) < 8) {
+                              System.arraycopy(o.snow, 0, g.snow, 0, g.n);
+                              g.petals.addAll(o.petals);
+                              break;
+                          }
                       }
                       ledges.add(g);
                   }
@@ -186,6 +212,26 @@ jobs:
                               c.restore();
                           }
                       }
+                  }
+              }
+
+              void grow(float dt, float unit) {
+                  for (Ledge g : ledges) {
+                      if (g.page != -1 && g.page != page) continue;
+                      for (int i = 0; i < g.n; i++) {
+                          float wave = 1 + 0.35f * (float) Math.sin(i * 0.45f + g.left);
+                          g.snow[i] = Math.min(g.max[i] * (0.85f + 0.15f * wave), g.snow[i] + 1.3f * unit * wave * dt);
+                      }
+                  }
+              }
+
+              void outlines(Canvas c, float unit) {
+                  line.setStrokeWidth(3 * unit);
+                  line.setColor(0xFFFF4FA0);
+                  for (Ledge g : ledges) {
+                      if (g.page != -1 && g.page != page) continue;
+                      float l = 2 * g.left + g.step * (g.n - 1) - g.right;
+                      c.drawRoundRect(l, g.top, g.right, g.bottom, g.round, g.round, line);
                   }
               }
 
@@ -337,7 +383,9 @@ jobs:
                       }
                       c.restore();
                   }
+                  if (mode == 0) grow(dt, unit);
                   resting(c, unit);
+                  if (outline) outlines(c, unit);
                   if (mode == 2) splashes(c, dt, unit);
               }
 
@@ -480,7 +528,7 @@ jobs:
                   long stamp, last;
                   boolean visible;
                   String marks = "";
-                  int lastPage, markedWidth;
+                  int lastPage, markedWidth, seen;
                   float downX, downY, lastX, lastY;
 
                   @Override
@@ -522,6 +570,7 @@ jobs:
                           refresh();
                           last = 0;
                           shake.start();
+                          if (IconService.instance != null) IconService.instance.schedule();
                           Choreographer.getInstance().postFrameCallback(this);
                       } else {
                           shake.stop();
@@ -539,7 +588,10 @@ jobs:
                       SharedPreferences p = getSharedPreferences("s", 0);
                       particles.mode = p.getInt("mode", 0);
                       particles.power = p.getInt("shake", 50) / 50f;
-                      String now = p.getString("marks", "");
+                      boolean auto = IconService.instance != null;
+                      String now = p.getString(auto ? "auto" : "marks", "");
+                      particles.outline = p.getBoolean("outline", false);
+                      seen = IconService.version;
                       if (!now.equals(marks) || markedWidth != particles.w) {
                           marks = now;
                           markedWidth = particles.w;
@@ -561,6 +613,7 @@ jobs:
                       if (!visible) return;
                       float dt = last == 0 ? 0 : Math.min(0.05f, (now - last) / 1e9f);
                       last = now;
+                      if (seen != IconService.version) refresh();
                       frame(dt);
                       Choreographer.getInstance().postFrameCallback(this);
                   }
@@ -569,7 +622,7 @@ jobs:
                       SurfaceHolder holder = getSurfaceHolder();
                       Canvas c = holder.lockHardwareCanvas();
                       if (c == null) return;
-                      c.drawColor(0xFF120B2E);
+                      c.drawColor(0xFF3A0F2A);
                       if (bg != null) Particles.cover(c, bg, particles.w, particles.h, paint);
                       if (particles.mode == 2) c.drawColor(0x2A060A1E);
                       particles.draw(c, dt);
@@ -598,6 +651,7 @@ jobs:
           import android.graphics.Shader;
           import android.graphics.drawable.GradientDrawable;
           import android.os.Bundle;
+          import android.provider.Settings;
           import android.view.Gravity;
           import android.view.MotionEvent;
           import android.view.View;
@@ -621,7 +675,7 @@ jobs:
               Sky sky;
               Shake shake;
               View thumb;
-              TextView go;
+              TextView go, finder, frames;
               SeekBar bar, shaker;
 
               @Override
@@ -630,8 +684,8 @@ jobs:
                   d = getResources().getDisplayMetrics().density;
                   prefs = getSharedPreferences("s", 0);
                   mode = prefs.getInt("mode", 0);
-                  getWindow().setStatusBarColor(0xFF0B0724);
-                  getWindow().setNavigationBarColor(0xFF17102F);
+                  getWindow().setStatusBarColor(0xFF3A0B26);
+                  getWindow().setNavigationBarColor(0xFF4A1233);
 
                   FrameLayout root = new FrameLayout(this);
                   sky = new Sky(this);
@@ -650,17 +704,17 @@ jobs:
                   LinearLayout sheet = column();
                   sheet.setPadding(dp(22), dp(16), dp(22), dp(14));
                   GradientDrawable glass = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                          new int[] {0xC9271B4D, 0xF217102F});
+                          new int[] {0xD9B8407A, 0xF24A1233});
                   glass.setCornerRadii(new float[] {dp(36), dp(36), dp(36), dp(36), 0, 0, 0, 0});
                   glass.setStroke(dp(1), 0x33FFFFFF);
                   sheet.setBackground(glass);
 
                   add(sheet, toggle(), 56, 0);
 
-                  add(sheet, text("Сколько частиц", 14, 0xFFBCAEE6), -2, 10);
+                  add(sheet, text("Сколько частиц", 14, 0xFFFFD1E4), -2, 10);
                   bar = slider("amount");
                   add(sheet, bar, 32, 0);
-                  add(sheet, text("Сила тряски (слева выключена)", 14, 0xFFBCAEE6), -2, 6);
+                  add(sheet, text("Сила тряски (слева выключена)", 14, 0xFFFFD1E4), -2, 6);
                   shaker = slider("shake");
                   add(sheet, shaker, 32, 0);
 
@@ -672,7 +726,20 @@ jobs:
                   });
                   go.setElevation(dp(10));
                   add(sheet, go, 54, 10);
-                  TextView mark = button("Разметить иконки", v -> startActivity(new Intent(this, Editor.class)));
+                  finder = button("", v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+                  finder.setBackground(pill(0xFFDB2777, 0xFFF472B6));
+                  add(sheet, finder, 50, 10);
+                  add(sheet, text("Размер найденных иконок", 14, 0xFFFFD1E4), -2, 8);
+                  add(sheet, slider("fit"), 32, 0);
+                  frames = button("", v -> {
+                      prefs.edit().putBoolean("outline", !prefs.getBoolean("outline", false)).apply();
+                      labels();
+                  });
+                  GradientDrawable thin = pill(0x1FFFFFFF, 0x1FFFFFFF);
+                  thin.setStroke(dp(1), 0x40FFFFFF);
+                  frames.setBackground(thin);
+                  add(sheet, frames, 46, 6);
+                  TextView mark = button("Разметить вручную", v -> startActivity(new Intent(this, Editor.class)));
                   GradientDrawable line = pill(0x1FFFFFFF, 0x1FFFFFFF);
                   line.setStroke(dp(1), 0x40FFFFFF);
                   mark.setBackground(line);
@@ -692,7 +759,8 @@ jobs:
                   add(sheet, made, -2, 10);
                   ScrollView scroll = new ScrollView(this);
                   scroll.addView(sheet);
-                  root.addView(scroll, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+                  int tall = (int) (getResources().getDisplayMetrics().heightPixels * 0.68f);
+                  root.addView(scroll, new FrameLayout.LayoutParams(-1, tall, Gravity.BOTTOM));
 
                   apply();
                   setContentView(root);
@@ -703,12 +771,18 @@ jobs:
               protected void onResume() {
                   super.onResume();
                   shake.start();
+                  labels();
               }
 
               @Override
               protected void onPause() {
                   super.onPause();
                   shake.stop();
+              }
+
+              void labels() {
+                  finder.setText(IconService.instance != null ? "Автопоиск иконок включён ✓" : "Включить автопоиск иконок");
+                  frames.setText(prefs.getBoolean("outline", false) ? "Скрыть рамки" : "Показать рамки на обоях");
               }
 
               int dp(float v) {
@@ -800,7 +874,7 @@ jobs:
                       public void onProgressChanged(SeekBar bar, int value, boolean user) {
                           prefs.edit().putInt(key, value).apply();
                           if (key.equals("amount")) sky.particles.count = 30 + value * 22 / 10;
-                          else sky.particles.power = value / 50f;
+                          else if (key.equals("shake")) sky.particles.power = value / 50f;
                       }
 
                       @Override
@@ -815,8 +889,8 @@ jobs:
               }
 
               void apply() {
-                  int[] from = {0xFF3B6FF0, 0xFFE0568F, 0xFF1C7C9C};
-                  int[] to = {0xFF8B5CF6, 0xFFFF93BC, 0xFF3BA7D9};
+                  int[] from = {0xFFEC4899, 0xFFE0568F, 0xFFBE2F7E};
+                  int[] to = {0xFFFF8FC7, 0xFFFF9EC4, 0xFFF472B6};
                   thumb.setBackground(pill(from[mode], to[mode]));
                   go.setBackground(pill(from[mode], to[mode]));
                   for (SeekBar s : new SeekBar[] {bar, shaker}) {
@@ -849,7 +923,7 @@ jobs:
 
                   LinearLayout splash = column();
                   splash.setGravity(Gravity.CENTER);
-                  splash.setBackgroundColor(0xFF0B0724);
+                  splash.setBackgroundColor(0xFF3A0B26);
                   splash.setClickable(true);
                   TextView flake = text(mode == 1 ? "❀" : mode == 2 ? "☂" : "❄", 96, mode == 1 ? 0xFFFF9EC4 : 0xFFFFFFFF);
                   flake.setScaleX(0);
@@ -908,7 +982,7 @@ jobs:
                   @Override
                   protected void onSizeChanged(int w, int h, int ow, int oh) {
                       gradient = new LinearGradient(0, 0, Math.max(1, w), h,
-                              new int[] {0xFFB9A7FF, 0xFFFFFFFF, 0xFFFF9ECF, 0xFFB9A7FF},
+                              new int[] {0xFFFF8FC7, 0xFFFFFFFF, 0xFFFFC2DD, 0xFFFF8FC7},
                               null, Shader.TileMode.REPEAT);
                       getPaint().setShader(gradient);
                   }
@@ -935,7 +1009,7 @@ jobs:
 
                   Sky(Context c) {
                       super(c);
-                      int[] colors = {0x885B4BE0, 0x77C04CC8, 0x662E86E8};
+                      int[] colors = {0xBBFF5FA2, 0xAAFF9BCB, 0x99E0479E};
                       for (int i = 0; i < 3; i++) {
                           lights[i] = new Paint(Paint.ANTI_ALIAS_FLAG);
                           lights[i].setShader(new RadialGradient(0, 0, 1,
@@ -956,10 +1030,10 @@ jobs:
                       float dt = last == 0 ? 0 : Math.min(0.05f, (now - last) / 1e9f);
                       last = now;
                       time += dt;
-                      c.drawColor(0xFF0E0828);
+                      c.drawColor(0xFF3A0A28);
                       if (photo != null) {
                           Particles.cover(c, photo, w, h, paint);
-                          c.drawColor(0x55080420);
+                          c.drawColor(0x3A4A0626);
                       } else {
                           for (int i = 0; i < 3; i++) {
                               c.save();
@@ -1031,7 +1105,7 @@ jobs:
 
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackgroundColor(0xFF120B2E);
+                  root.setBackgroundColor(0xFF3A0F2A);
                   root.setPadding(dp(10), dp(8), dp(10), dp(10));
                   root.addView(label("Тап = новый круг • тяни круг, чтобы двигать\nбелая точка меняет размер • по пустому месту тяни для виджета"));
 
@@ -1116,7 +1190,7 @@ jobs:
                   TextView t = new TextView(this);
                   t.setText(s);
                   t.setTextSize(13);
-                  t.setTextColor(0xFFD9CCF5);
+                  t.setTextColor(0xFFFFDDEB);
                   t.setGravity(Gravity.CENTER);
                   t.setPadding(0, dp(4), 0, dp(4));
                   return t;
@@ -1143,7 +1217,7 @@ jobs:
 
               void paint(TextView t, boolean active) {
                   GradientDrawable g = new GradientDrawable();
-                  g.setColor(active ? 0xFF7C5CF0 : 0x26FFFFFF);
+                  g.setColor(active ? 0xFFEC4899 : 0x26FFFFFF);
                   g.setCornerRadius(dp(18));
                   t.setBackground(g);
               }
@@ -1412,6 +1486,136 @@ jobs:
                   }
               }
           }
+          EOF
+
+          cat > src/snow/IconService.java <<'EOF'
+          package vinex.snow;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.accessibilityservice.AccessibilityServiceInfo;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.ResolveInfo;
+          import android.graphics.Point;
+          import android.graphics.Rect;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.WindowManager;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.view.accessibility.AccessibilityNodeInfo;
+
+          // reads positions of icons and widgets from the launcher, nothing else
+          public class IconService extends AccessibilityService {
+              static volatile IconService instance;
+              static volatile int version;
+
+              final Handler handler = new Handler(Looper.getMainLooper());
+              final Runnable scan = this::scan;
+              String launcher = "";
+
+              @Override
+              protected void onServiceConnected() {
+                  instance = this;
+                  Intent home = new Intent(Intent.ACTION_MAIN);
+                  home.addCategory(Intent.CATEGORY_HOME);
+                  ResolveInfo info = getPackageManager().resolveActivity(home, 0);
+                  if (info != null) launcher = info.activityInfo.packageName;
+                  AccessibilityServiceInfo config = getServiceInfo();
+                  if (config != null && !launcher.isEmpty()) {
+                      config.packageNames = new String[] {launcher};
+                      setServiceInfo(config);
+                  }
+                  schedule();
+              }
+
+              @Override
+              public void onAccessibilityEvent(AccessibilityEvent event) {
+                  schedule();
+              }
+
+              // waits until the page stops moving
+              void schedule() {
+                  handler.removeCallbacks(scan);
+                  handler.postDelayed(scan, 250);
+              }
+
+              void scan() {
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root == null || !launcher.equals(String.valueOf(root.getPackageName()))) return;
+                  Point screen = new Point();
+                  ((WindowManager) getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay().getRealSize(screen);
+                  StringBuilder out = new StringBuilder();
+                  walk(root, screen, out, 0);
+                  if (out.length() == 0) return;
+                  String found = out.toString();
+                  if (!found.equals(getSharedPreferences("s", 0).getString("auto", ""))) {
+                      getSharedPreferences("s", 0).edit().putString("auto", found).apply();
+                      version++;
+                  }
+              }
+
+              void walk(AccessibilityNodeInfo node, Point screen, StringBuilder out, int depth) {
+                  if (node == null || depth > 30) return;
+                  Rect r = new Rect();
+                  node.getBoundsInScreen(r);
+                  String type = String.valueOf(node.getClassName());
+                  boolean widget = type.contains("AppWidget") || type.contains("WidgetHost");
+                  boolean touchable = node.isClickable() || node.isLongClickable();
+                  float w = r.width(), h = r.height();
+                  boolean sized = w >= screen.x * 0.09f && w <= screen.x * 0.97f
+                          && h >= screen.y * 0.025f && h <= screen.y * 0.48f;
+                  boolean inside = r.left >= -4 && r.right <= screen.x + 4 && r.top >= 0 && r.bottom <= screen.y;
+                  if (node.isVisibleToUser() && inside && sized && (widget || touchable)) {
+                      float l = r.left, t = r.top, right = r.right, b = r.bottom;
+                      boolean icon = !widget && w <= screen.x * 0.3f && h <= screen.y * 0.17f && h < w * 1.7f;
+                      if (icon) {
+                          // the cell is bigger than the round icon inside it
+                          float k = 0.5f + getSharedPreferences("s", 0).getInt("fit", 50) / 200f;
+                          float side = Math.min(w, h) * k;
+                          boolean label = node.getText() != null && h > w * 1.05f;
+                          float cx = r.exactCenterX(), cy = label ? r.top + w / 2 : r.exactCenterY();
+                          l = cx - side / 2;
+                          right = cx + side / 2;
+                          t = cy - side / 2;
+                          b = cy + side / 2;
+                      }
+                      out.append("-1,").append(icon ? 1 : 0).append(',')
+                              .append(l / screen.x).append(',').append(t / screen.y).append(',')
+                              .append(right / screen.x).append(',').append(b / screen.y).append(';');
+                      return;
+                  }
+                  for (int i = 0; i < node.getChildCount(); i++) {
+                      walk(node.getChild(i), screen, out, depth + 1);
+                  }
+              }
+
+              @Override
+              public void onInterrupt() {
+              }
+
+              @Override
+              public boolean onUnbind(Intent intent) {
+                  instance = null;
+                  return super.onUnbind(intent);
+              }
+          }
+          EOF
+
+          cat > res/xml/access.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewScrolled|typeWindowsChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagDefault|flagIncludeNotImportantViews|flagReportViewIds"
+              android:canRetrieveWindowContent="true"
+              android:notificationTimeout="100"
+              android:description="@string/access"/>
+          EOF
+
+          mkdir -p res/values
+          cat > res/values/strings.xml <<'EOF'
+          <resources>
+              <string name="access">Узнаёт, где на главном экране стоят иконки и виджеты, чтобы на них ложился снег. Читает только лаунчер и никуда ничего не отправляет.</string>
+          </resources>
           EOF
 
           base64 -d > k.jks <<'EOF'
