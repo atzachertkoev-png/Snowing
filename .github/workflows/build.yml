@@ -94,7 +94,7 @@ jobs:
               final float[][] chunks = new float[500][6];
               int nextDrop, nextChunk;
               int w, h, count = 430, mode;
-              float time, calm, power = 1, oldY;
+              float time, calm, power = 1, oldY, lift;
 
               static class Ledge {
                   int n;
@@ -204,6 +204,7 @@ jobs:
 
               // ledges found by the scan: "x0,dx,y,y,y;..." in screen fractions
               void scan(String text) {
+                  List<Ledge> before = new ArrayList<>(ledges);
                   ledges.clear();
                   float unit = h / 2400f;
                   for (String item : text.split(";")) {
@@ -216,11 +217,24 @@ jobs:
                       g.base = new float[g.n];
                       g.snow = new float[g.n];
                       g.max = new float[g.n];
-                      for (int i = 0; i < g.n; i++) g.base[i] = Float.parseFloat(p[i + 2]) * h;
+                      for (int i = 0; i < g.n; i++) g.base[i] = Float.parseFloat(p[i + 2]) * h + lift;
                       for (int i = 0; i < g.n; i++) {
                           float slope = Math.abs(g.base[Math.min(g.n - 1, i + 2)] - g.base[Math.max(0, i - 2)]) / (4 * g.step);
                           float ends = Math.min(1, Math.min(i + 0.6f, g.n - i - 0.4f) * g.step / (28 * unit));
                           g.max[i] = 30 * unit * (float) Math.sqrt(ends) * Math.max(0.25f, 1 - slope * 0.45f);
+                      }
+                      // snow starts at once: keep what lay here, otherwise begin with a thin layer
+                      for (int i = 0; i < g.n; i++) g.snow[i] = g.max[i] * 0.35f;
+                      for (Ledge o : before) {
+                          boolean kept = false;
+                          for (int i = 0; i < g.n; i++) {
+                              int k = Math.round((g.left + g.step * i - o.left) / o.step);
+                              if (k >= 0 && k < o.n && Math.abs(o.base[k] - g.base[i]) < 8) {
+                                  g.snow[i] = Math.min(g.max[i], o.snow[k]);
+                                  kept = true;
+                              }
+                          }
+                          if (kept) g.stuck.addAll(o.stuck);
                       }
                       ledges.add(g);
                   }
@@ -301,7 +315,36 @@ jobs:
                           g.stuck.clear();
                       }
                   }
+                  calm = 0.2f;
+              }
+
+              // an app is opening: everything that lies on the objects pours down
+              boolean tap(float tx, float ty) {
+                  float unit = h / 2400f;
+                  boolean hit = false;
+                  for (Ledge g : ledges) {
+                      int k = Math.round((tx - g.left) / g.step);
+                      if (k >= 0 && k < g.n && ty > g.base[k] - 30 * unit && ty < g.base[k] + 230 * unit) hit = true;
+                  }
+                  if (!hit) return false;
+                  for (Ledge g : ledges) {
+                      for (int i = 0; i < g.n; i += 2) {
+                          if (mode == 0 && g.snow[i] > 2 * unit) {
+                              float[] p = chunks[nextChunk++ % chunks.length];
+                              p[0] = g.left + g.step * i;
+                              p[1] = g.base[i] - g.snow[i] / 2;
+                              p[2] = (rnd.nextFloat() - 0.5f) * 220 * unit;
+                              p[3] = (250 + rnd.nextFloat() * 900) * unit;
+                              p[4] = 1.2f;
+                              p[5] = Math.max(4 * unit, g.snow[i] * (0.25f + rnd.nextFloat() * 0.3f));
+                          }
+                      }
+                      for (int i = 0; i < g.n; i++) g.snow[i] = 0;
+                      g.stuck.clear();
+                  }
+                  for (int i = 0; i < MAX; i++) vy[i] += (600 + 900 * z[i]) * unit;
                   calm = 0.8f;
+                  return true;
               }
 
               void draw(Canvas c, float dt) {
@@ -434,7 +477,7 @@ jobs:
                       for (int i = 0; i < g.n; i++) {
                           float at = g.left + g.step * i;
                           float wave = 1 + 0.3f * (float) Math.sin(at * 0.06f) + 0.15f * (float) Math.sin(at * 0.17f);
-                          g.snow[i] = Math.min(g.max[i] * Math.min(1.1f, wave), g.snow[i] + 3 * unit * wave * dt);
+                          g.snow[i] = Math.min(g.max[i] * Math.min(1.1f, wave), g.snow[i] + 5 * unit * wave * dt);
                       }
                   }
               }
@@ -583,8 +626,7 @@ jobs:
           import java.io.File;
 
           public class SnowService extends WallpaperService {
-              // 0 normal, 1 black, 2 white, 3 stripe: used while widgets are being found
-              static volatile int stage, swipes;
+              static volatile int swipes;
 
               @Override
               public Engine onCreateEngine() {
@@ -594,7 +636,6 @@ jobs:
               class SnowEngine extends Engine implements Choreographer.FrameCallback {
                   final Particles particles = new Particles();
                   final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
-                  final Paint white = new Paint();
                   Shake shake;
                   Bitmap bg;
                   long stamp, fallStamp, last, moved, tried;
@@ -630,6 +671,11 @@ jobs:
                           lastY = e.getY();
                       } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
                           float dx = lastX - downX;
+                          // a short press without movement on an object opens an app
+                          if (a == MotionEvent.ACTION_UP && !swiped && e.getEventTime() - e.getDownTime() < 450
+                                  && Math.hypot(e.getX() - downX, e.getY() - downY) < particles.w * 0.04f) {
+                              particles.tap(e.getX(), e.getY());
+                          }
                           if (Math.abs(dx) > particles.w * 0.15f && Math.abs(dx) > Math.abs(lastY - downY)) {
                               page = Math.max(0, Math.min(pages - 1, page + (dx < 0 ? 1 : -1)));
                               refresh();
@@ -651,6 +697,7 @@ jobs:
                       Choreographer.getInstance().removeFrameCallback(this);
                       if (shake == null) shake = new Shake(SnowService.this, particles);
                       if (v) {
+                          for (float[] p : particles.chunks) p[4] = 0;
                           refresh();
                           last = 0;
                           shake.start();
@@ -673,6 +720,11 @@ jobs:
                       particles.mode = p.getInt("mode", 0);
                       particles.power = p.getInt("shake", 50) / 50f;
                       particles.amount(p.getInt("amount", 50));
+                      float lift = (p.getInt("lift", 50) - 50) * particles.h / 2400f;
+                      if (lift != particles.lift) {
+                          particles.lift = lift;
+                          loadedWidth = 0;
+                      }
                       pages = p.getInt("pages", 3);
                       page = Math.min(page, pages - 1);
                       String now = p.getString("scan" + page, "");
@@ -701,13 +753,11 @@ jobs:
                       if (seen != IconService.version) refresh();
                       frame(dt);
                       long time = System.currentTimeMillis();
-                      // a page that was never looked at gets scanned once it stands still
-                      if (!isPreview() && loaded.isEmpty() && IconService.instance != null
-                              && time - moved > 1500 && time - tried > 8000
-                              && getSharedPreferences("s", 0).getInt("tries" + page, 0) < 2) {
+                      // the capture is invisible: look when the page stands still, then now and again
+                      boolean fresh = tried < moved;
+                      if (!isPreview() && IconService.instance != null && time - moved > 450
+                              && time - tried > (fresh ? 450 : 4000)) {
                           tried = time;
-                          SharedPreferences p = getSharedPreferences("s", 0);
-                          p.edit().putInt("tries" + page, p.getInt("tries" + page, 0) + 1).apply();
                           IconService.instance.scan(page);
                       }
                       Choreographer.getInstance().postFrameCallback(this);
@@ -717,20 +767,11 @@ jobs:
                       SurfaceHolder holder = getSurfaceHolder();
                       Canvas c = holder.lockHardwareCanvas();
                       if (c == null) return;
-                      int s = stage;
-                      if (s > 0 && !isPreview()) {
-                          c.drawColor(s == 2 ? 0xFFFFFFFF : 0xFF000000);
-                          if (s == 3) {
-                              white.setColor(0xFFFFFFFF);
-                              c.drawRect(0, particles.h * 0.25f, particles.w, particles.h * 0.75f, white);
-                          }
-                      } else {
-                          c.drawColor(0xFF3A0F2A);
-                          if (bg != null) Particles.cover(c, bg, particles.w, particles.h, paint);
-                          if (particles.mode == 2) c.drawColor(0x2A060A1E);
-                          if (particles.mode == 4) c.drawColor(0x22200400);
-                          particles.draw(c, dt);
-                      }
+                      c.drawColor(0xFF3A0F2A);
+                      if (bg != null) Particles.cover(c, bg, particles.w, particles.h, paint);
+                      if (particles.mode == 2) c.drawColor(0x2A060A1E);
+                      if (particles.mode == 4) c.drawColor(0x22200400);
+                      particles.draw(c, dt);
                       holder.unlockCanvasAndPost(c);
                   }
               }
@@ -781,7 +822,7 @@ jobs:
               static final String[] FILES = {null, "bg", null, "hero", "fall"};
               Sky sky;
               Shake shake;
-              TextView go, finder, count;
+              TextView go, finder, count, status;
               final TextView[] tabs = new TextView[6];
               SeekBar bar, shaker, pagesBar;
 
@@ -851,18 +892,10 @@ jobs:
                   finder = button("", v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
                   finder.setBackground(pill(0xFFDB2777, 0xFFF472B6));
                   add(sheet, finder, 52, 10);
-                  TextView again = button("Пересканировать экраны", v -> {
-                      SharedPreferences.Editor e = prefs.edit();
-                      for (int i = 0; i < 9; i++) {
-                          e.remove("scan" + i);
-                          e.remove("tries" + i);
-                      }
-                      e.apply();
-                      IconService.version++;
-                      toast("Открой первую страницу и подожди");
-                  });
-                  again.setBackground(glass());
-                  add(sheet, again, 48, 8);
+                  status = text("", 13, 0xFFFFD1E4);
+                  add(sheet, status, -2, 6);
+                  add(sheet, text("Высота снега", 14, 0xFFFFD1E4), -2, 8);
+                  add(sheet, slider("lift", 100, 50), 32, 0);
                   TextView pick = button("Выбрать фон", v -> choose(1));
                   pick.setBackground(glass());
                   add(sheet, pick, 48, 8);
@@ -902,6 +935,7 @@ jobs:
                   if (finder == null || count == null) return;
                   finder.setText(IconService.instance != null ? "Автопоиск включён ✓" : "Включить автопоиск");
                   count.setText("Страниц на главном экране: " + prefs.getInt("pages", 3));
+                  status.setText(prefs.getString("status", ""));
               }
 
               int dp(float v) {
@@ -974,7 +1008,7 @@ jobs:
                           prefs.edit().putInt(key, key.equals("pages") ? value + 1 : value).apply();
                           if (key.equals("amount")) sky.particles.amount(value);
                           else if (key.equals("shake")) sky.particles.power = value / 50f;
-                          else labels();
+                          else if (key.equals("pages")) labels();
                       }
 
                       @Override
@@ -1204,8 +1238,6 @@ jobs:
               final Handler handler = new Handler(Looper.getMainLooper());
               String launcher = "";
               boolean busy;
-              int page, w, h;
-              final int[][] shots = new int[3][];
 
               @Override
               protected void onServiceConnected() {
@@ -1231,113 +1263,71 @@ jobs:
               }
 
               void scan(int which) {
-                  if (busy || Build.VERSION.SDK_INT < 30 || !atHome()) return;
+                  if (busy) return;
+                  if (Build.VERSION.SDK_INT < 34) {
+                      status("нужен Android 14 или новее");
+                      return;
+                  }
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root == null || !launcher.equals(String.valueOf(root.getPackageName()))) return;
                   busy = true;
-                  page = which;
-                  step(0, SnowService.swipes);
-              }
-
-              void step(int i, int swipes) {
-                  SnowService.stage = i + 1;
-                  handler.postDelayed(() -> {
-                      if (swipes != SnowService.swipes || !atHome()) {
-                          finish();
-                          return;
+                  final int page = which, swipes = SnowService.swipes;
+                  takeScreenshotOfWindow(root.getWindowId(), getMainExecutor(), new TakeScreenshotCallback() {
+                      @Override
+                      public void onSuccess(ScreenshotResult result) {
+                          HardwareBuffer buffer = result.getHardwareBuffer();
+                          Bitmap hard = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+                          Bitmap soft = hard == null ? null : hard.copy(Bitmap.Config.ARGB_8888, false);
+                          buffer.close();
+                          if (soft == null || swipes != SnowService.swipes) {
+                              busy = false;
+                              return;
+                          }
+                          new Thread(() -> analyze(soft, page, swipes)).start();
                       }
-                      takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
-                          @Override
-                          public void onSuccess(ScreenshotResult result) {
-                              HardwareBuffer buffer = result.getHardwareBuffer();
-                              Bitmap hard = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
-                              Bitmap soft = hard == null ? null : hard.copy(Bitmap.Config.ARGB_8888, false);
-                              buffer.close();
-                              if (soft == null || swipes != SnowService.swipes) {
-                                  finish();
-                                  return;
-                              }
-                              w = soft.getWidth();
-                              h = soft.getHeight();
-                              shots[i] = new int[w * h];
-                              soft.getPixels(shots[i], 0, w, 0, 0, w, h);
-                              if (i < 2) {
-                                  // the system allows about one screenshot a second
-                                  handler.postDelayed(() -> step(i + 1, swipes), 900);
-                              } else {
-                                  SnowService.stage = 0;
-                                  new Thread(IconService.this::analyze).start();
-                              }
-                          }
 
-                          @Override
-                          public void onFailure(int error) {
-                              finish();
-                          }
-                      });
-                  }, 250);
+                      @Override
+                      public void onFailure(int error) {
+                          busy = false;
+                          status("снимок не получился, код " + error);
+                      }
+                  });
               }
 
-              void finish() {
-                  SnowService.stage = 0;
-                  busy = false;
-                  for (int i = 0; i < 3; i++) shots[i] = null;
+              void status(String text) {
+                  getSharedPreferences("s", 0).edit().putString("status", text).apply();
               }
 
-              static int green(int color) {
-                  return (color >> 8) & 255;
-              }
-
-              void analyze() {
+              void analyze(Bitmap shot, int page, int swipes) {
                   try {
-                      int[] black = shots[0], white = shots[1], band = shots[2];
+                      int w = shot.getWidth(), h = shot.getHeight();
+                      int[] pixels = new int[w * h];
+                      shot.getPixels(pixels, 0, w, 0, 0, w, h);
+                      // the launcher may dim the whole wallpaper, so measure the empty level first
                       int[] histogram = new int[256];
-                      byte[] diff = new byte[w * h];
-                      for (int i = 0; i < w * h; i++) {
-                          int d = Math.max(0, green(white[i]) - green(black[i]));
-                          diff[i] = (byte) d;
-                          histogram[d]++;
+                      for (int color : pixels) histogram[color >>> 24]++;
+                      int empty = 0;
+                      for (int a = 1; a < 160; a++) {
+                          if (histogram[a] > histogram[empty]) empty = a;
                       }
-                      int ref = 255, total = 0;
-                      while (ref > 0 && (total += histogram[ref]) < w * h / 10) ref--;
-                      if (ref < 60) return;
                       boolean[] covered = new boolean[w * h];
-                      for (int i = 0; i < w * h; i++) covered[i] = (diff[i] & 255) < ref * 0.93f;
-
-                      // the third frame has a white stripe in the middle, it shows how the launcher scales us
-                      int first = -1, last = -1;
-                      for (int y = 0; y < h; y++) {
-                          int open = 0, bright = 0;
-                          for (int x = 0; x < w; x += 4) {
-                              int i = y * w + x;
-                              if (covered[i]) continue;
-                              open++;
-                              if (green(band[i]) > (green(black[i]) + green(white[i])) / 2) bright++;
-                          }
-                          if (open > w / 40 && bright > open / 2) {
-                              if (first < 0) first = y;
-                              last = y;
-                          }
-                      }
-                      float scale = 1, shift = 0;
-                      if (first >= 0) {
-                          float s = (last + 1 - first) / (h * 0.5f);
-                          if (s > 0.8f && s < 1.25f) {
-                              scale = s;
-                              shift = first - h * 0.25f * s;
-                          }
-                      }
-
-                      String found = ledges(covered, scale, shift);
+                      for (int i = 0; i < w * h; i++) covered[i] = (pixels[i] >>> 24) > empty + 9;
+                      String found = ledges(covered, w, h);
                       handler.post(() -> {
-                          getSharedPreferences("s", 0).edit().putString("scan" + page, found).apply();
-                          version++;
+                          if (swipes == SnowService.swipes) {
+                              getSharedPreferences("s", 0).edit().putString("scan" + page, found).apply();
+                              int total = found.split(";").length - 1;
+                              status("нашёл краёв: " + total);
+                              version++;
+                          }
                       });
                   } finally {
-                      handler.post(this::finish);
+                      handler.post(() -> busy = false);
                   }
               }
 
               // top edges of everything that covers the wallpaper
-              String ledges(boolean[] covered, float scale, float shift) {
+              String ledges(boolean[] covered, int w, int h) {
                   int dx = 3;
                   ArrayList<ArrayList<Integer>> open = new ArrayList<>(), done = new ArrayList<>();
                   for (int x = 1; x < w; x += dx) {
@@ -1381,9 +1371,9 @@ jobs:
                   StringBuilder out = new StringBuilder("-");
                   for (ArrayList<Integer> s : done) {
                       if ((s.size() - 1) * dx < w * 0.035f) continue;
-                      out.append(';').append(((s.get(0) - w / 2f) / scale + w / 2f) / w)
-                              .append(',').append(dx / scale / w);
-                      for (int i = 1; i < s.size(); i++) out.append(',').append((s.get(i) - shift) / scale / h);
+                      out.append(';').append((float) s.get(0) / w)
+                              .append(',').append((float) dx / w);
+                      for (int i = 1; i < s.size(); i++) out.append(',').append((float) s.get(i) / h);
                   }
                   return out.toString();
               }
@@ -1395,7 +1385,6 @@ jobs:
               @Override
               public boolean onUnbind(Intent intent) {
                   instance = null;
-                  SnowService.stage = 0;
                   return super.onUnbind(intent);
               }
           }
